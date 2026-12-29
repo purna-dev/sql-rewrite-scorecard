@@ -17,6 +17,7 @@ from sql_rewrite_scorecard.nullability import (
 from sql_rewrite_scorecard.tokens import (
     find_matching_paren,
     format_tokens,
+    is_function_call,
     is_punct,
     is_subquery_tokens,
     is_word,
@@ -94,7 +95,7 @@ def _iter_sum_arg_slices(branch_tokens: list[Token]) -> list[list[Token]]:
             if is_subquery_tokens(branch_tokens[pos + 1 : close]):
                 pos = close + 1
                 continue
-        if is_word(branch_tokens, pos, "SUM") and is_punct(branch_tokens, pos + 1, "("):
+        if is_function_call(branch_tokens, pos, "SUM"):
             close = find_matching_paren(branch_tokens, pos + 1)
             slices.append(branch_tokens[pos + 2 : close])
             pos = close + 1
