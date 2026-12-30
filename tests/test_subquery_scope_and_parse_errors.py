@@ -61,6 +61,29 @@ class TestSubqueryScopeAndParseErrors(unittest.TestCase):
         self.assertEqual(allowed[0].rule, "rule02")
         self.assertEqual(allowed[0].lean_theorem, "rule02_sound_not_null")
 
+    def test_nonnull_fallback_does_not_make_an_outer_aggregate_local(self) -> None:
+        self.conn.execute("INSERT INTO users VALUES (1, NULL), (2, 4)")
+        self.conn.execute("INSERT INTO orders VALUES (10, 1, NULL)")
+        query = "SELECT (SELECT {} FROM orders o) FROM users u"
+        for rule, aggregate, rewrite, original, rewritten in (
+            ("rule02", "COUNT(IFNULL(u.id, 0))", "COUNT(*)", [(2,)], [(1,), (1,)]),
+            ("rule12", "AVG(COALESCE(org_id, 0))", "1.0 * SUM(COALESCE(org_id, 0)) / COUNT(*)", [(2.0,)], [(4.0,)]),
+        ):
+            with self.subTest(rule=rule):
+                sql = query.format(aggregate)
+                self.assertEqual(self.conn.execute(sql).fetchall(), original)
+                self.assertEqual(self.conn.execute(query.format(rewrite)).fetchall(), rewritten)
+                self.assertEqual([f.allowed for f in scan_sql_text(self.conn, sql, rules=rule)], [False])
+
+        for local in (
+            "COUNT(IFNULL(o.amount, 0))",
+            "AVG(COALESCE(amount, 0))",
+            "AVG(COALESCE(u.id, o.id, 0))",
+            "COUNT(COALESCE(NULL, 0))",
+        ):
+            with self.subTest(local=local):
+                self.assertEqual(scan_sql_text(self.conn, query.format(local), rules="rule02,rule12"), [])
+
     def test_rule02_issue_114_nested_scalar_count_blocked(self) -> None:
         sql = (
             "SELECT u.id FROM users u WHERE EXISTS ("

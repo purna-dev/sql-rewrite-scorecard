@@ -48,29 +48,32 @@ def _has_nonnull_fallback_arg(
     tables: dict[str, str],
     columns: dict[str, dict[str, str]],
 ) -> bool:
-    """Whether a COALESCE or IFNULL expression can never yield NULL.
-
-    COALESCE returns its first non-NULL argument, so one non-null literal anywhere
-    makes the result non-null. IFNULL takes two arguments and falls back to the
-    second, so only a non-null second argument guarantees the same.
-    """
-    if len(tokens) < 3 or not is_punct(tokens, 1, "("):
+    """Whether a non-null fallback makes a local COUNT or AVG safe to skip."""
+    if not is_word(tokens, 0, "COALESCE", "IFNULL") or not is_punct(tokens, 1, "("):
         return False
-    if is_word(tokens, 0, "COALESCE"):
-        close_idx = find_matching_paren(tokens, 1)
-        if close_idx != len(tokens) - 1:
-            return False
-        args = split_top_level_commas(tokens[2:close_idx])
-        return any(is_nonnull_literal(unwrap_parens(arg), node, tables, columns) for arg in args if arg)
-    if is_word(tokens, 0, "IFNULL"):
-        close_idx = find_matching_paren(tokens, 1)
-        if close_idx != len(tokens) - 1:
-            return False
-        args = [arg for arg in split_top_level_commas(tokens[2:close_idx]) if arg]
-        return len(args) == 2 and is_nonnull_literal(
-            unwrap_parens(args[1]), node, tables, columns
-        )
-    return False
+    if find_matching_paren(tokens, 1) != len(tokens) - 1:
+        return False
+    args = split_top_level_commas(tokens[2:-1])
+    is_ifnull = is_word(tokens, 0, "IFNULL")
+    if is_ifnull and len(args) != 2:
+        return False
+    fallbacks = args[1:] if is_ifnull else args
+    if not any(is_nonnull_literal(arg, node, tables, columns) for arg in fallbacks):
+        return False
+    if node.enclosing is None:
+        return True
+
+    # SQLite can bind an aggregate to the outer query even with a literal fallback.
+    # A local column anchors it here. An unqualified name can also refer outwards.
+    for arg in args:
+        ref = parse_bare_column_ref(arg) or is_shadowed_bool_column(arg, node, tables, columns)
+        if ref is None:
+            continue
+        qual, col = ref
+        for table, alias in node.sources:
+            if table is not None and (qual is None or alias == qual.lower()) and col.lower() in columns.get(table, {}):
+                return True
+    return all(is_null_literal(arg) or is_nonnull_literal(arg, node, tables, columns) for arg in args)
 
 
 def check_rule02_count(
