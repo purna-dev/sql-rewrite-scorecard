@@ -50,6 +50,28 @@ class TestRule09CoalesceAddition(unittest.TestCase):
         self.assertEqual(f.rule, "rule09")
         self.assertEqual(f.lean_theorem, "rule09_sound_not_null")
 
+    def test_grouping_sets_that_create_subtotals_are_blocked(self) -> None:
+        schema = "CREATE TABLE t (x INT NOT NULL, y INT NOT NULL);"
+        for grouping in (
+            "GROUP BY y, ROLLUP(x)",
+            "GROUP BY CUBE(x, y)",
+            "GROUP BY GROUPING SETS ((x, y), (y))",
+        ):
+            with self.subTest(grouping=grouping):
+                report = _scan(schema, f"SELECT COALESCE(x, 0) + y FROM t {grouping};")
+                self.assertEqual(len(report), 1)
+                self.assertFalse(report[0].allowed)
+                self.assertEqual(report[0].lean_theorem, "rule09_unsound_nullable")
+
+    def test_plain_group_by_remains_allowed(self) -> None:
+        report = _scan(
+            "CREATE TABLE t (x INT NOT NULL, y INT NOT NULL);",
+            "SELECT COALESCE(x, 0) + y FROM t GROUP BY x, y;",
+        )
+        self.assertEqual(len(report), 1)
+        self.assertTrue(report[0].allowed)
+
+
     def test_nullable_first_operand_blocked(self) -> None:
         schema = "CREATE TABLE t (x INT, y INT NOT NULL);"
         report = _scan(schema, "SELECT COALESCE(x, 0) + y FROM t;")
@@ -216,3 +238,4 @@ class TestRule09CoalesceAddition(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

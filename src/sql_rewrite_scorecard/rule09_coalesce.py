@@ -61,6 +61,34 @@ _RHS_STOP_PUNCTS = frozenset({",", ")", ";", "=", "<>", "!=", "<", "<=", ">", ">
 _LHS_STOP_WORDS = LHS_BOUNDARY_WORDS | {"FROM", "LIMIT", "BY", "BETWEEN", "IS", "ESCAPE", "RETURNING"}
 _LHS_STOP_PUNCTS = (_RHS_STOP_PUNCTS - {")"}) | {"("}
 _ARITHMETIC = frozenset({"+", "-", "*", "/", "%", "^", "|", "&", "~"})
+_NULL_INTRODUCING_GROUPING = frozenset({"ROLLUP", "CUBE"})
+
+
+def _has_null_introducing_grouping(tokens: list[Token]) -> bool:
+    """Whether a top-level GROUP BY can synthesize NULL subtotal rows."""
+    depth = 0
+    in_group_by = False
+    idx = 0
+    while idx < len(tokens):
+        kind, value = tokens[idx]
+        if kind == "PUNCT" and value == "(":
+            depth += 1
+        elif kind == "PUNCT" and value == ")":
+            depth = max(depth - 1, 0)
+        if depth == 0 and is_word(tokens, idx, "GROUP") and is_word(tokens, idx + 1, "BY"):
+            in_group_by = True
+            idx += 2
+            continue
+        if in_group_by and depth == 0 and kind == "WORD":
+            upper = value.upper()
+            if upper in _NULL_INTRODUCING_GROUPING:
+                return True
+            if upper == "GROUPING" and is_word(tokens, idx + 1, "SETS"):
+                return True
+            if upper in {"HAVING", "ORDER", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT"}:
+                in_group_by = False
+        idx += 1
+    return False
 
 
 def _extract_rhs_operand(tokens: list[Token], start: int) -> tuple[list[Token], int]:
@@ -231,6 +259,7 @@ def check_rule09_coalesce_add(
     """Check Rule 9: COALESCE(x, 0) + y equivalence to COALESCE(x + y, 0), in either order and with IFNULL."""
     findings: list[QueryFinding] = []
     plus = frozenset({"+"})
+    grouping_can_introduce_null = _has_null_introducing_grouping(branch_tokens)
     pos, total = 0, len(branch_tokens)
     while pos < total:
         if is_punct(branch_tokens, pos, "("):
@@ -260,6 +289,13 @@ def check_rule09_coalesce_add(
                 x_label, y_label, allowed, theorem, reason = _judge(
                     conn, args[0], y_tokens, node, tables, columns, forms
                 )
+                if allowed and grouping_can_introduce_null:
+                    allowed = False
+                    theorem = "rule09_unsound_nullable"
+                    reason = (
+                        "Blocked: ROLLUP, CUBE, or GROUPING SETS can null-extend "
+                        "grouping columns in subtotal rows; the rewrite is not equivalent."
+                    )
                 findings.append(
                     QueryFinding(
                         source=source,
@@ -276,3 +312,4 @@ def check_rule09_coalesce_add(
                 )
         pos = next_pos
     return findings
+
